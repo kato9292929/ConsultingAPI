@@ -1,34 +1,43 @@
-# x402 Payment Gateway — Consulting API
+# x402 Payment Gateway
 
-A Cloudflare Worker that sits in front of the CoinMarketCap API and enforces the [x402 payment protocol](https://x402.org) using USDC on Solana. Every successful request requires an on-chain SPL Token transfer; the worker verifies the transaction via Helius RPC before proxying to CoinMarketCap.
+> **Live demo:** [x402jp.com](https://x402jp.com) — x402 Inc. のコンサルティングビジネス向けライブデモ
 
-## Endpoints
+A Cloudflare Worker that gates the CoinMarketCap API behind the [x402 payment protocol](https://x402.org), using USDC on Solana. Every API call requires an on-chain SPL Token Transfer; the worker verifies the transaction via Helius RPC before proxying upstream. No accounts, no API keys for clients — just pay and get data.
 
-| Route | Price | CMC upstream |
+---
+
+CoinMarketCap API の前段に置く Cloudflare Worker です。[x402 プロトコル](https://x402.org) を使い、Solana 上の USDC でリクエストごとに課金します。クライアントはアカウント登録不要 — USDC を送るだけでデータを取得できます。
+
+---
+
+## Endpoints / エンドポイント
+
+| Route | Price | Upstream (CMC) |
 |---|---|---|
 | `GET /v1/price/:symbol` | $0.0005 USDC | `/v2/cryptocurrency/quotes/latest` |
 | `GET /v1/listings` | $0.001 USDC | `/v1/cryptocurrency/listings/latest` |
 | `GET /v1/global` | $0.0005 USDC | `/v1/global-metrics/quotes/latest` |
-| `GET /health` | free | — |
+| `GET /health` | free / 無料 | — |
 
-## Payment flow
+---
+
+## Payment flow / 支払いフロー
 
 ```
-Client                           Worker                         Helius / CMC
-  │                                │                                │
-  │── GET /v1/price/BTC ──────────▶│                                │
-  │                                │─── 402 Payment Required ──────▶│
-  │◀── 402 {payTo, memo, amount} ──│                                │
-  │                                │                                │
-  │  (client builds + signs USDC   │                                │
-  │   SPL Transfer tx off-chain)   │                                │
-  │                                │                                │
-  │── GET /v1/price/BTC ──────────▶│                                │
-  │   X-PAYMENT: <base64 payload>  │                                │
-  │                                │─── verify tx (on-chain) ──────▶│
-  │                                │◀── confirmed signature ────────│
-  │                                │─── proxy to CMC ──────────────▶│
-  │◀── 200 {CMC data} ─────────────│◀── CMC response ───────────────│
+Client                        Worker (x402jp.com)           Helius RPC / CMC
+  │                                  │                              │
+  │── GET /v1/price/BTC ────────────▶│                              │
+  │◀── 402 { payTo, amount, memo } ──│                              │
+  │                                  │                              │
+  │  (クライアントがオフチェーンで     │                              │
+  │   USDC SPL Transfer を署名)       │                              │
+  │                                  │                              │
+  │── GET /v1/price/BTC ────────────▶│                              │
+  │   X-PAYMENT: <base64 payload>    │                              │
+  │                                  │── verify tx (on-chain) ─────▶│
+  │                                  │◀── confirmed signature ───────│
+  │                                  │── proxy to CMC ─────────────▶│
+  │◀── 200 { CMC data }  ────────────│◀── CMC response ──────────────│
 ```
 
 ### X-PAYMENT header format
@@ -37,167 +46,215 @@ Client                           Worker                         Helius / CMC
 X-PAYMENT: base64(JSON.stringify({ transaction: "<base64-serialized-signed-tx>" }))
 ```
 
-The `transaction` field is a base64-encoded legacy Solana transaction that:
-- Includes one SPL Token `Transfer` instruction from the payer to `PAYMENT_WALLET_ADDRESS`'s USDC ATA
-- Is fully signed by the payer before sending
+`transaction` は送金先・金額・ミント全てが正しくセットされ、支払い者に署名済みの Solana レガシートランザクション（base64）です。
 
-## Project structure
+---
+
+## Project structure / プロジェクト構成
 
 ```
 src/
-  index.ts              Hono app + route definitions
-  types.ts              Shared TypeScript types
+  index.ts              Hono app — ルート定義
+  types.ts              共通 TypeScript 型定義
   middleware/
-    x402.ts             402 response builder, header parser
-    verify.ts           Payment enforcement middleware
-    proxy.ts            CoinMarketCap reverse proxy
+    x402.ts             402 レスポンスビルダー・ヘッダパーサー
+    verify.ts           支払い強制ミドルウェア
+    proxy.ts            CoinMarketCap リバースプロキシ
   lib/
-    solana.ts           Helius RPC client + on-chain tx verification
-    kv.ts               KV helpers: replay prevention + rate limiting
+    solana.ts           Helius RPC クライアント・オンチェーン検証
+    kv.ts               KV ヘルパー（リプレイ防止・レート制限）
 wrangler.toml
-test.ts                 End-to-end agent test script
+test.ts                 E2E テストスクリプト
+README.md
 ```
 
-## Setup
+---
 
-### 1. Install dependencies
+## Setup / セットアップ
+
+### 1. Install dependencies / 依存パッケージのインストール
 
 ```bash
 npm install
 ```
 
-### 2. Create KV namespaces
+### 2. Create KV namespaces / KV ネームスペースの作成
 
 ```bash
-# Production namespaces
+# 本番用
 npx wrangler kv:namespace create USED_TX
 npx wrangler kv:namespace create RATE_LIMIT
 
-# Preview namespaces (for local dev)
+# ローカル開発用 (preview)
 npx wrangler kv:namespace create USED_TX --preview
 npx wrangler kv:namespace create RATE_LIMIT --preview
 ```
 
-Copy the IDs into `wrangler.toml`.
+コマンド実行後に表示される ID を `wrangler.toml` の該当箇所に貼り付けてください。
 
-### 3. Set secrets
+```toml
+[[kv_namespaces]]
+binding = "USED_TX"
+id = "ここに本番ID"
+preview_id = "ここにpreview ID"
 
-```bash
-npx wrangler secret put HELIUS_API_KEY
-npx wrangler secret put CMC_API_KEY
-npx wrangler secret put PAYMENT_WALLET_ADDRESS
+[[kv_namespaces]]
+binding = "RATE_LIMIT"
+id = "ここに本番ID"
+preview_id = "ここにpreview ID"
 ```
 
-`USDC_MINT` is set as a plain `[vars]` value in `wrangler.toml` since it's a public constant (`EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`).
+### 3. Set secrets / シークレットの登録
 
-### 4. Configure the route
+```bash
+npx wrangler secret put HELIUS_API_KEY        # Helius の API キー
+npx wrangler secret put CMC_API_KEY           # CoinMarketCap Pro API キー
+npx wrangler secret put PAYMENT_WALLET_ADDRESS # USDC を受け取る Solana ウォレットアドレス
+```
 
-Edit `wrangler.toml` and set your Cloudflare zone for `x402jp.com`.
+`USDC_MINT` はパブリックな定数なので `wrangler.toml` の `[vars]` に直書きしています
+(`EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`)。
 
-### 5. Deploy
+### 4. Configure the route / ルートの設定
+
+`wrangler.toml` の `[route]` ブロックで Cloudflare 上のゾーンを指定します。
+ゾーン ID を使う場合は `zone_name` を `zone_id` に置き換えてください。
+
+```toml
+[route]
+pattern = "x402jp.com/*"
+zone_id  = "Cloudflareダッシュボードのゾーンid"
+```
+
+### 5. Deploy / デプロイ
 
 ```bash
 npx wrangler deploy
 ```
 
-### 6. Local development
+### 6. Local development / ローカル開発
 
 ```bash
 npx wrangler dev
 ```
 
-## Example curl flow
+---
 
-### Step 1 — Request without payment (get 402)
+## Example curl flow / curl での動作確認
+
+### Step 1 — 支払いなしでリクエスト → 402 を受け取る
 
 ```bash
 curl -i https://x402jp.com/v1/price/BTC
 ```
 
-Response:
 ```json
 HTTP/2 402
+content-type: application/json
+
 {
   "x402Version": 1,
   "price": "0.0005 USDC",
   "token": "USDC",
   "chain": "solana",
   "payTo": "YourWalletAddress...",
-  "memo": "a3f1e89c2b4d...",
+  "memo": "a3f1e89c2b4d6f8a...",
   "usdcAmount": 500,
   "usdcDecimals": 6
 }
 ```
 
-### Step 2 — Build and sign SPL Token Transfer (off-chain)
-
-Using the `@solana/web3.js` / `@solana/spl-token` libraries, construct a `Transaction` with a single `Transfer` instruction:
+### Step 2 — USDC Transfer トランザクションを構築・署名（オフチェーン）
 
 ```typescript
 import { createTransferInstruction } from '@solana/spl-token';
 
 const ix = createTransferInstruction(
-  sourceAta,          // payer's USDC ATA
-  destinationAta,     // payment wallet's USDC ATA
-  payer.publicKey,    // authority
-  500,                // usdcAmount from 402 body
+  sourceAta,         // 支払い者の USDC ATA
+  destinationAta,    // 受取ウォレットの USDC ATA
+  payer.publicKey,   // 署名者
+  500,               // 402 レスポンスの usdcAmount
 );
 const tx = new Transaction().add(ix);
 tx.recentBlockhash = (await connection.getLatestBlockhash()).blockhash;
 tx.feePayer = payer.publicKey;
 tx.sign(payer);
+
 const txBase64 = tx.serialize().toString('base64');
 ```
 
-### Step 3 — Retry with X-PAYMENT header
+### Step 3 — X-PAYMENT ヘッダを付けて再リクエスト
 
 ```bash
 PAYMENT=$(node -e "
-  const tx = '<txBase64>';
-  console.log(Buffer.from(JSON.stringify({ transaction: tx })).toString('base64'));
+  const tx = '<上記の txBase64>';
+  process.stdout.write(Buffer.from(JSON.stringify({ transaction: tx })).toString('base64'));
 ")
 
 curl -i https://x402jp.com/v1/price/BTC \
   -H "X-PAYMENT: $PAYMENT"
 ```
 
-Response:
 ```
 HTTP/2 200
-X-Payment-Signature: 5J7k...confirmed-tx-signature...
-{ "data": { "BTC": { ... } } }
+content-type: application/json
+x-payment-signature: 5J7kXx...確認済みtxシグネチャ...
+
+{ "data": { "BTC": { "quote": { "USD": { "price": 67432.1, ... } } } } }
 ```
 
-## Running the test script
+---
 
-The test script performs the full flow end-to-end:
+## Running the test script / テストスクリプトの実行
+
+E2E テストスクリプトが全フローを自動実行します（キーペア生成 → 402 受信 → 署名 → 再リクエスト）。
 
 ```bash
-export GATEWAY_URL=http://localhost:8787   # or https://x402jp.com
+export GATEWAY_URL=http://localhost:8787   # または https://x402jp.com
 export HELIUS_API_KEY=your_key
-export PAYER_SECRET_KEY='[1,2,3,...]'      # JSON array or base58
+export PAYER_SECRET_KEY='[1,2,3,...]'      # JSON 配列 または base58 文字列
 
 npx tsx test.ts
 ```
 
-The payer keypair must hold:
-- A small amount of SOL (for transaction fees, ~0.000005 SOL per tx)
-- At least 0.0005 USDC in its associated token account
+テスト実行前に支払い用キーペアが以下を保持している必要があります:
 
-## Error responses
+- **SOL**: 少量（トランザクション手数料 約 0.000005 SOL/回）
+- **USDC**: 少なくとも 0.001 USDC（テスト 1 回分）
 
-| Status | `error` field | Cause |
+---
+
+## Error responses / エラーレスポンス
+
+| Status | `error` | 原因 / Cause |
 |---|---|---|
-| 402 | — | No `X-PAYMENT` header |
-| 400 | `invalid_payment` | Bad tx: wrong amount, wrong recipient, wrong mint, deserialization failure, rejected by network |
-| 400 | `payment_already_used` | Transaction signature already seen (replay attack) |
-| 429 | `rate_limit_exceeded` | >100 requests/hr from the same paying wallet |
-| 502 | `upstream_error` | CoinMarketCap API returned an error |
-| 502 | `upstream_unavailable` | CoinMarketCap unreachable |
+| `402` | — | `X-PAYMENT` ヘッダなし / No payment header |
+| `400` | `invalid_payment` | 金額・宛先・ミント不一致、デシリアライズ失敗、ネットワーク拒否 |
+| `400` | `payment_already_used` | 同じ tx シグネチャを再利用（リプレイ攻撃）|
+| `429` | `rate_limit_exceeded` | 同一ウォレットから 100 req/hr 超過 |
+| `502` | `upstream_error` | CoinMarketCap がエラーを返した |
+| `502` | `upstream_unavailable` | CoinMarketCap に到達不能 |
 
-## Security notes
+---
 
-- Transactions are verified **on-chain via Helius** before any proxying occurs — the worker never trusts client-side claims
-- Used tx signatures are stored in KV with a 24-hour TTL to prevent replay attacks
-- The memo field in the 402 response is informational; the actual replay prevention is keyed on the confirmed transaction signature (not the memo)
-- Rate limiting is per paying wallet address (100 req/hr)
+## Security / セキュリティ設計
+
+- **オンチェーン検証**: プロキシ前に Helius RPC でトランザクションをオンチェーン確認。クライアントの自己申告は一切信用しません。
+- **リプレイ防止**: 確認済み tx シグネチャを KV に 24 時間保存。同じ署名の二重利用を検出。
+- **二重支払い競合防止**: KV への書き込みはプロキシ呼び出しより先に行います。
+- **レート制限**: オンチェーンの ATA 所有者アドレスを基準に 100 req/hr を強制（クライアント自己申告ではなくオンチェーンで検証済みのアドレスを使用）。
+- **memo はあくまで参考値**: リプレイ防止のキーは memo ではなく確認済みの tx シグネチャです。
+
+---
+
+## Tech stack / 技術スタック
+
+| Layer | Tech |
+|---|---|
+| Runtime | Cloudflare Workers (`nodejs_compat`) |
+| Framework | [Hono.js](https://hono.dev) |
+| Payment protocol | [x402](https://x402.org) |
+| Blockchain | Solana mainnet — USDC SPL Token |
+| RPC | [Helius](https://helius.dev) |
+| Storage | Cloudflare KV |
+| Upstream API | [CoinMarketCap Pro](https://coinmarketcap.com/api/) |
