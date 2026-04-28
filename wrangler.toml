@@ -1,0 +1,21 @@
+name = "x402-consulting-gateway"
+main = "src/index.ts"
+compatibility_date = "2024-10-22"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+
+[[kv_namespaces]]
+binding = "USED_TX"
+id = "REPLACE_WITH_USED_TX_KV_ID"
+preview_id = "REPLACE_WITH_USED_TX_KV_PREVIEW_ID"
+
+[[kv_namespaces]]
+binding = "RATE_LIMIT"
+id = "REPLACE_WITH_RATE_LIMIT_KV_ID"
+preview_id = "REPLACE_WITH_RATE_LIMIT_KV_PREVIEW_ID"
+
+[route]
+pattern = "x402jp.com/*"
+zone_name = "x402jp.com"
